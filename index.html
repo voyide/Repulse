@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#090a0f">
+<title>REPULSE</title>
+
+<!-- Firebase Background Framework -->
+<script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+
+<style>
+  :root {
+    --bg: #050608;
+    --board-bg: #0b0d14;
+    --cell: #131620;
+    --rim: #1f2333;
+    
+    --p1: #00f0ff;
+    --p1-glow: rgba(0, 240, 255, 0.6);
+    --p1-dim: rgba(0, 240, 255, 0.15);
+    
+    --p2: #ff003c;
+    --p2-glow: rgba(255, 0, 60, 0.6);
+    --p2-dim: rgba(255, 0, 60, 0.15);
+    
+    --grid-size: 7;
+    --gap: 6px;
+    --anim-speed: 250ms;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  
+  html, body {
+    width: 100%; height: 100%; margin: 0; padding: 0;
+    background: var(--bg); color: #fff;
+    font-family: 'Georgia', serif; font-style: italic; font-weight: 700;
+    overflow: hidden; user-select: none;
+    display: flex; flex-direction: column;
+  }
+
+  /* --- HEADER (Score tracking) --- */
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 40px 24px 20px 24px;
+    flex-shrink: 0;
+  }
+  .score-card {
+    display: flex; justify-content: center; align-items: center;
+    width: 70px; height: 70px;
+    background: var(--board-bg);
+    border: 2px solid var(--rim);
+    box-shadow: inset 0 2px 10px rgba(0,0,0,0.8);
+    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    font-size: 32px; line-height: 1;
+  }
+
+  /* Turn State Dynamic Glows */
+  body[data-turn="1"] #card-p1 { 
+    transform: scale(1.15); 
+    border-color: var(--p1); 
+    color: var(--p1); 
+    box-shadow: 0 0 20px var(--p1-glow), inset 0 0 10px var(--p1-dim); 
+  }
+  body[data-turn="2"] #card-p2 { 
+    transform: scale(1.15); 
+    border-color: var(--p2); 
+    color: var(--p2); 
+    box-shadow: 0 0 20px var(--p2-glow), inset 0 0 10px var(--p2-dim); 
+  }
+
+  /* --- MAIN BOARD --- */
+  main {
+    flex-grow: 1;
+    display: flex; justify-content: center; align-items: center;
+    width: 100%; padding: 0 16px;
+  }
+
+  #board-wrapper {
+    position: relative;
+    width: 100%; max-width: 460px;
+    aspect-ratio: 1 / 1;
+    background: var(--board-bg);
+    padding: var(--gap);
+    border: 2px solid var(--rim);
+    transition: border-color 0.4s ease, box-shadow 0.4s ease;
+  }
+
+  body[data-turn="1"] #board-wrapper {
+    border-color: var(--p1);
+    box-shadow: 0 0 40px var(--p1-dim), inset 0 0 20px var(--p1-dim);
+  }
+  body[data-turn="2"] #board-wrapper {
+    border-color: var(--p2);
+    box-shadow: 0 0 40px var(--p2-dim), inset 0 0 20px var(--p2-dim);
+  }
+
+  #grid-layer, #effects-layer, #piece-layer {
+    position: absolute;
+    top: var(--gap); left: var(--gap);
+    width: calc(100% - (var(--gap) * 2)); height: calc(100% - (var(--gap) * 2));
+  }
+
+  #grid-layer {
+    display: grid;
+    grid-template-columns: repeat(var(--grid-size), 1fr);
+    grid-template-rows: repeat(var(--grid-size), 1fr);
+    gap: var(--gap);
+  }
+
+  .cell {
+    background: var(--cell);
+    box-shadow: inset 0 0 8px rgba(0,0,0,0.6);
+    cursor: pointer;
+  }
+
+  #effects-layer, #piece-layer { pointer-events: none; }
+
+  /* Causality Beams */
+  .beam {
+    position: absolute;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    animation: fireBeam 300ms ease-out forwards;
+    z-index: 5;
+  }
+  .beam-h { width: 100%; height: 4px; transform: translateY(-50%); }
+  .beam-v { height: 100%; width: 4px; transform: translateX(-50%); }
+
+  @keyframes fireBeam {
+    0% { opacity: 1; box-shadow: 0 0 20px 4px currentColor; }
+    100% { opacity: 0; box-shadow: 0 0 0px 0px currentColor; }
+  }
+
+  /* Gyroad-Inspired Kinetic Pieces */
+  .piece {
+    position: absolute; top: 0; left: 0;
+    display: flex; justify-content: center; align-items: center;
+    /* CSS Vars --tx and --ty injected directly via JS before DOM attachment */
+    transform: translate(var(--tx), var(--ty)) scale(var(--scale, 1));
+    transition: transform var(--anim-speed) cubic-bezier(0.2, 0.9, 0.3, 1.1), opacity 150ms ease;
+    will-change: transform, opacity;
+  }
+
+  /* Structural Elements */
+  .piece .bracket {
+    position: absolute; width: 35%; height: 35%;
+    border: 2px solid #333;
+    transition: border-color 0.3s;
+  }
+  .piece .bracket.nw { top: 0; left: 0; border-right: none; border-bottom: none; }
+  .piece .bracket.ne { top: 0; right: 0; border-left: none; border-bottom: none; }
+  .piece .bracket.sw { bottom: 0; left: 0; border-right: none; border-top: none; }
+  .piece .bracket.se { bottom: 0; right: 0; border-left: none; border-top: none; }
+
+  .piece .gem {
+    position: absolute; inset: 22%;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #111, #000);
+    border: 2px solid;
+    box-shadow: inset 0 0 8px rgba(0,0,0,0.8);
+    display: flex; justify-content: center; align-items: center;
+  }
+  .piece .gem::after {
+    content: ''; width: 40%; height: 40%; background: #fff;
+    box-shadow: 0 0 10px #fff;
+  }
+
+  /* Faction Styling */
+  .piece.p1 { --theme: var(--p1); --theme-glow: var(--p1-glow); }
+  .piece.p2 { --theme: var(--p2); --theme-glow: var(--p2-glow); }
+
+  .piece .gem { border-color: var(--theme); box-shadow: inset 0 0 12px var(--theme), 0 0 15px var(--theme-glow); }
+  .piece .bracket { border-color: rgba(255,255,255,0.2); }
+  .piece .gem::after { background: var(--theme); box-shadow: 0 0 8px var(--theme); }
+
+  /* Placement impact animation */
+  .piece.placing { animation: placeImpact 350ms cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+  @keyframes placeImpact {
+    0% { transform: translate(var(--tx), var(--ty)) scale(1.6); opacity: 0; filter: brightness(2); }
+    100% { transform: translate(var(--tx), var(--ty)) scale(1); filter: brightness(1); }
+  }
+
+  /* Destruction edge-fall animation */
+  .piece.destroying { transform: translate(var(--tx), var(--ty)) scale(0.2); opacity: 0; }
+
+  /* --- FOOTER (Iconographic Ergonomics) --- */
+  footer {
+    display: flex; justify-content: space-between; align-items: flex-end;
+    padding: 0 24px 32px 24px; flex-shrink: 0;
+  }
+
+  .btn {
+    background: linear-gradient(180deg, #1c1d29, #11121a);
+    border: 1px solid var(--rim);
+    color: #eee; 
+    width: 60px; height: 60px; 
+    display: flex; justify-content: center; align-items: center;
+    box-shadow: 0 8px 16px rgba(0,0,0,0.6), inset 0 1px 1px rgba(255,255,255,0.1);
+    cursor: pointer; transition: all 0.1s;
+  }
+  .btn:active { transform: translateY(4px); box-shadow: 0 2px 4px rgba(0,0,0,0.8); }
+  .btn svg { width: 28px; height: 28px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
+
+  /* --- OVERLAY --- */
+  .overlay {
+    position: fixed; inset: 0; background: rgba(5, 6, 8, 0.9);
+    backdrop-filter: blur(8px);
+    display: none; justify-content: center; align-items: center; flex-direction: column;
+    z-index: 100;
+  }
+  .overlay.active { display: flex; }
+  
+  .win-icon { width: 80px; height: 80px; margin-bottom: 24px; border: 4px solid; transform: rotate(45deg); box-shadow: 0 0 40px currentColor, inset 0 0 20px currentColor; }
+  .overlay h1 { font-size: 36px; margin: 0 0 32px 0; letter-spacing: 4px; }
+  .overlay .btn { width: auto; padding: 0 32px; font-family: 'Georgia', serif; font-style: italic; font-weight: 700; font-size: 16px; letter-spacing: 2px; text-transform: uppercase; }
+
+</style>
+</head>
+<body data-turn="1">
+
+<div id="app">
+  <header>
+    <div id="card-p1" class="score-card">0</div>
+    <div id="card-p2" class="score-card">0</div>
+  </header>
+
+  <main>
+    <div id="board-wrapper">
+      <div id="grid-layer"></div>
+      <div id="effects-layer"></div>
+      <div id="piece-layer"></div>
+    </div>
+  </main>
+
+  <footer>
+    <button id="btn-undo" class="btn" aria-label="Undo">
+      <svg viewBox="0 0 24 24"><path d="M3 10h10a5 5 0 0 1 5 5v0a5 5 0 0 1-5 5H9"/><polyline points="7 6 3 10 7 14"/></svg>
+    </button>
+    <button id="btn-mode" class="btn" aria-label="Toggle AI/Player">
+      <!-- Default: Showing Bot icon to indicate P vs AI mode -->
+      <svg id="icon-bot" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="10" /><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><path d="M8 16h8"/></svg>
+      <svg id="icon-human" viewBox="0 0 24 24" style="display:none;"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    </button>
+  </footer>
+</div>
+
+<div id="end-overlay" class="overlay">
+  <div id="win-shape" class="win-icon"></div>
+  <h1 id="win-title">TERMINATED</h1>
+  <button id="btn-restart" class="btn">Reboot</button>
+</div>
+
+<script>
+  /**
+   * REPULSE Engine
+   * Zero-latency DOM transform injection to prevent visual tearing.
+   */
+  const S = 7; 
+  const WIN_REQ = 4;
+  
+  let pieces =[]; 
+  let pieceIdCounter = 0;
+  let turn = 1; 
+  let mode = 'ai'; 
+  let isAnimating = false;
+  let history =[]; 
+
+  const gridLayer = document.getElementById('grid-layer');
+  const effectsLayer = document.getElementById('effects-layer');
+  const pieceLayer = document.getElementById('piece-layer');
+  let cellSize = 0;
+  let gapSize = 6;
+
+  function initBoard() {
+    gridLayer.innerHTML = '';
+    for(let r=0; r<S; r++) {
+      for(let c=0; c<S; c++) {
+        let cell = document.createElement('div');
+        cell.className = 'cell';
+        cell.dataset.r = r;
+        cell.dataset.c = c;
+        cell.addEventListener('pointerdown', onCellClick);
+        gridLayer.appendChild(cell);
+      }
+    }
+    measureBoard();
+    window.addEventListener('resize', measureBoard);
+  }
+
+  function measureBoard() {
+    const rect = gridLayer.getBoundingClientRect();
+    gapSize = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gap'));
+    cellSize = (rect.width - (gapSize * (S - 1))) / S;
+    renderPieces(); 
+  }
+
+  function getPixelPos(index) { return (index * cellSize) + (index * gapSize); }
+
+  async function onCellClick(e) {
+    if (isAnimating || (mode === 'ai' && turn === 2)) return;
+    const r = parseInt(e.target.dataset.r);
+    const c = parseInt(e.target.dataset.c);
+    if (getPieceAt(r, c)) return;
+
+    saveState();
+    await executeMove(r, c, turn);
+  }
+
+  function getPieceAt(r, c) { return pieces.find(p => p.r === r && p.c === c && !p.destroyed); }
+
+  async function executeMove(r, c, player) {
+    isAnimating = true;
+
+    // Fire Causality Beams to explain movement
+    fireBeams(r, c, player);
+
+    // Create the new piece
+    const newPiece = { id: pieceIdCounter++, r, c, player, destroyed: false };
+    pieces.push(newPiece);
+    createPieceDOM(newPiece, true);
+
+    // Calculate kinetic push
+    let toDestroy =[];
+    pieces.forEach(p => {
+      if (p.id === newPiece.id || p.destroyed) return;
+      let moved = false;
+      if (p.r === r) {
+        if (p.c < c) { p.c--; moved = true; }
+        else if (p.c > c) { p.c++; moved = true; }
+      } else if (p.c === c) {
+        if (p.r < r) { p.r--; moved = true; }
+        else if (p.r > r) { p.r++; moved = true; }
+      }
+
+      if (moved) {
+        if (p.r < 0 || p.r >= S || p.c < 0 || p.c >= S) {
+          p.destroyed = true;
+          toDestroy.push(p);
+        }
+      }
+    });
+
+    renderPieces();
+
+    await new Promise(res => setTimeout(res, 260));
+
+    // Cleanup destroyed pieces from DOM
+    toDestroy.forEach(p => {
+      if(p.el) { p.el.remove(); }
+      pieces = pieces.filter(x => x.id !== p.id);
+    });
+
+    const winState = evaluateWin();
+    if (winState) {
+      endGame(winState);
+      return;
+    }
+
+    turn = turn === 1 ? 2 : 1;
+    updateUI();
+    isAnimating = false;
+
+    if (mode === 'ai' && turn === 2) setTimeout(execAI, 50);
+  }
+
+  function fireBeams(r, c, player) {
+    const color = player === 1 ? 'var(--p1)' : 'var(--p2)';
+    
+    const hBeam = document.createElement('div');
+    hBeam.className = 'beam beam-h';
+    hBeam.style.top = `${getPixelPos(r) + (cellSize/2)}px`;
+    hBeam.style.left = '0';
+    hBeam.style.color = color;
+
+    const vBeam = document.createElement('div');
+    vBeam.className = 'beam beam-v';
+    vBeam.style.left = `${getPixelPos(c) + (cellSize/2)}px`;
+    vBeam.style.top = '0';
+    vBeam.style.color = color;
+
+    effectsLayer.appendChild(hBeam);
+    effectsLayer.appendChild(vBeam);
+
+    setTimeout(() => {
+      hBeam.remove();
+      vBeam.remove();
+    }, 350);
+  }
+
+  function createPieceDOM(p, placing = false) {
+    let el = document.createElement('div');
+    el.className = `piece p${p.player}`;
+    el.style.width = `${cellSize}px`;
+    el.style.height = `${cellSize}px`;
+    
+    // CRITICAL FIX: Inject transform variables immediately to prevent 0,0 frame flash
+    el.style.setProperty('--tx', `${getPixelPos(p.c)}px`);
+    el.style.setProperty('--ty', `${getPixelPos(p.r)}px`);
+    
+    // Gyroad Aesthetics construction
+    el.innerHTML = `
+      <div class="bracket nw"></div>
+      <div class="bracket ne"></div>
+      <div class="bracket sw"></div>
+      <div class="bracket se"></div>
+      <div class="gem"></div>
+    `;
+    
+    p.el = el;
+    pieceLayer.appendChild(el);
+    
+    if(placing) {
+      // Trigger animation cleanly after DOM insertion
+      requestAnimationFrame(() => {
+        el.classList.add('placing');
+        setTimeout(() => el.classList.remove('placing'), 400);
+      });
+    }
+  }
+
+  function renderPieces() {
+    pieces.forEach(p => {
+      if (!p.el) return;
+      
+      let vr = Math.max(-1, Math.min(S, p.r));
+      let vc = Math.max(-1, Math.min(S, p.c));
+      
+      // We update the CSS custom properties, letting CSS handle the transition
+      p.el.style.setProperty('--tx', `${getPixelPos(vc)}px`);
+      p.el.style.setProperty('--ty', `${getPixelPos(vr)}px`);
+      
+      if (p.destroyed) p.el.classList.add('destroying');
+    });
+  }
+
+  function updateUI() {
+    document.body.dataset.turn = turn;
+    document.getElementById('card-p1').textContent = pieces.filter(p => p.player === 1 && !p.destroyed).length;
+    document.getElementById('card-p2').textContent = pieces.filter(p => p.player === 2 && !p.destroyed).length;
+  }
+
+  function evaluateWin(boardState = null) {
+    const b = Array.from({length: S}, () => Array(S).fill(0));
+    const srcPieces = boardState || pieces;
+    
+    srcPieces.forEach(p => {
+      if (!p.destroyed && p.r >= 0 && p.r < S && p.c >= 0 && p.c < S) b[p.r][p.c] = p.player;
+    });
+
+    const checkLine = (r, c, dr, dc) => {
+      const player = b[r][c];
+      if (player === 0) return 0;
+      for (let i = 1; i < WIN_REQ; i++) {
+        let nr = r + dr * i, nc = c + dc * i;
+        if (nr < 0 || nr >= S || nc < 0 || nc >= S || b[nr][nc] !== player) return 0;
+      }
+      return player;
+    };
+
+    let p1Win = false, p2Win = false;
+    for (let r = 0; r < S; r++) {
+      for (let c = 0; c < S; c++) {
+        if (b[r][c] === 0) continue;
+        const dirs = [[0,1], [1,0], [1,1],[1,-1]];
+        for(let [dr, dc] of dirs) {
+          const winner = checkLine(r, c, dr, dc);
+          if (winner === 1) p1Win = true;
+          if (winner === 2) p2Win = true;
+        }
+      }
+    }
+    
+    if (p1Win && p2Win) return turn; // Tie-breaker goes to active player
+    if (p1Win) return 1;
+    if (p2Win) return 2;
+    return 0;
+  }
+
+  function saveState() {
+    history.push({ turn: turn, pieces: pieces.map(p => ({...p, el: null})) });
+  }
+
+  document.getElementById('btn-undo').addEventListener('click', () => {
+    if(isAnimating || history.length === 0) return;
+    let state = history.pop();
+    if(mode === 'ai' && state.turn === 2 && history.length > 0) state = history.pop();
+    
+    pieceLayer.innerHTML = '';
+    turn = state.turn;
+    pieceIdCounter = 0;
+    
+    pieces = state.pieces.map(p => {
+      if(p.id >= pieceIdCounter) pieceIdCounter = p.id + 1;
+      let newP = {...p};
+      createPieceDOM(newP);
+      return newP;
+    });
+    
+    pieces.forEach(p => {
+      p.el.style.transition = 'none';
+      void p.el.offsetWidth; // Force reflow
+      p.el.style.transition = '';
+    });
+    
+    updateUI();
+  });
+
+  document.getElementById('btn-mode').addEventListener('click', () => {
+    mode = mode === 'ai' ? '2p' : 'ai';
+    document.getElementById('icon-bot').style.display = mode === 'ai' ? 'block' : 'none';
+    document.getElementById('icon-human').style.display = mode === 'ai' ? 'none' : 'block';
+    resetGame();
+  });
+
+  document.getElementById('btn-restart').addEventListener('click', () => {
+    document.getElementById('end-overlay').classList.remove('active');
+    resetGame();
+  });
+
+  function endGame(winner) {
+    isAnimating = true; 
+    const shape = document.getElementById('win-shape');
+    shape.style.color = winner === 1 ? "var(--p1)" : "var(--p2)";
+    setTimeout(() => document.getElementById('end-overlay').classList.add('active'), 600);
+  }
+
+  function resetGame() {
+    pieceLayer.innerHTML = '';
+    pieces = [];
+    history =[];
+    pieceIdCounter = 0;
+    turn = 1;
+    isAnimating = false;
+    updateUI();
+  }
+
+  async function execAI() {
+    isAnimating = true;
+    await new Promise(r => setTimeout(r, 100));
+    
+    let bestScore = -Infinity;
+    let bestMoves =[];
+    
+    for(let r=0; r<S; r++) {
+      for(let c=0; c<S; c++) {
+        if (!getPieceAt(r, c)) {
+          let score = evaluateMove(pieces, r, c, 2);
+          if (score > bestScore) {
+            bestScore = score;
+            bestMoves = [[r,c]];
+          } else if (score === bestScore) {
+            bestMoves.push([r,c]);
+          }
+        }
+      }
+    }
+    
+    const chosen = bestMoves[Math.floor(Math.random() * bestMoves.length)];
+    if (chosen) {
+      saveState();
+      await executeMove(chosen[0], chosen[1], 2);
+    } else {
+      isAnimating = false; 
+    }
+  }
+
+  function evaluateMove(currentPieces, r, c, player) {
+    let simPieces = currentPieces.map(p => ({...p}));
+    const newPiece = { id: -1, r, c, player, destroyed: false };
+    simPieces.push(newPiece);
+
+    simPieces.forEach(p => {
+      if (p.id === newPiece.id || p.destroyed) return;
+      if (p.r === r) { if (p.c < c) p.c--; else if (p.c > c) p.c++; } 
+      else if (p.c === c) { if (p.r < r) p.r--; else if (p.r > r) p.r++; }
+      if (p.r < 0 || p.r >= S || p.c < 0 || p.c >= S) p.destroyed = true;
+    });
+
+    const win = evaluateWin(simPieces);
+    if (win === 2) return 10000;
+    if (win === 1) return -10000;
+
+    let score = 0;
+    let p1Count = 0, p2Count = 0;
+    const b = Array.from({length: S}, () => Array(S).fill(0));
+    
+    simPieces.forEach(p => {
+      if (!p.destroyed) {
+        b[p.r][p.c] = p.player;
+        p.player === 1 ? p1Count++ : p2Count++;
+        if (p.player === 2) score += (3 - Math.abs(p.r - 3) + 3 - Math.abs(p.c - 3));
+      }
+    });
+
+    score += (p2Count - p1Count) * 15; 
+
+    for (let i = 0; i < S; i++) {
+      for (let j = 0; j < S; j++) {
+        if (b[i][j] === 2) score += evaluateLines(b, i, j, 2);
+        if (b[i][j] === 1) score -= evaluateLines(b, i, j, 1);
+      }
+    }
+    
+    return score + Math.random(); 
+  }
+
+  function evaluateLines(b, r, c, player) {
+    let score = 0;
+    const dirs = [[0,1], [1,0], [1,1],[1,-1]];
+    for(let [dr, dc] of dirs) {
+      let count = 1, blocked = 0;
+      let nr = r+dr, nc = c+dc;
+      if (nr>=0 && nr<S && nc>=0 && nc<S) { if(b[nr][nc] === player) count++; else if (b[nr][nc] !== 0) blocked++; } else blocked++;
+      nr = r-dr; nc = c-dc;
+      if (nr>=0 && nr<S && nc>=0 && nc<S) { if(b[nr][nc] === player) count++; else if (b[nr][nc] !== 0) blocked++; } else blocked++;
+
+      if (count === 3 && blocked === 0) score += 50;
+      if (count === 2 && blocked === 0) score += 10;
+      if (count === 3 && blocked === 1) score += 20;
+    }
+    return score;
+  }
+
+  initBoard();
+  updateUI();
+
+  // Background Database Link
+  document.addEventListener('DOMContentLoaded', () => {
+    try {
+      const fbConfig = { databaseURL: "https://void-81e60-default-rtdb.asia-southeast1.firebasedatabase.app", projectId: "void-81e60" };
+      if (typeof firebase !== 'undefined' && !firebase.apps.length) {
+        firebase.initializeApp(fbConfig);
+        firebase.database().ref('engagements').transaction(v => (v||0)+1).catch(()=>{});
+      }
+    } catch(e) {}
+  });
+</script>
+</body>
+</html>
